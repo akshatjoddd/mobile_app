@@ -14,33 +14,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, SHADOWS, SPACING } from '../constants/theme';
 import { MESSAGES } from '../data/mockData';
 
-function getStatusColor(status) {
-  if (status === 'online') return COLORS.online;
-  if (status === 'away') return COLORS.warning;
-  return COLORS.textMuted;
-}
-
-function getStatusText(status) {
-  if (status === 'online') return 'Active now';
-  if (status === 'away') return 'Away';
-  return 'Offline';
-}
-
-function groupMessagesByDate(messages) {
-  const items = [];
-  let lastDate = null;
-
-  for (const msg of messages) {
-    if (msg.date !== lastDate) {
-      items.push({ type: 'date', date: msg.date, id: `date-${msg.date}` });
-      lastDate = msg.date;
-    }
-    items.push({ type: 'message', ...msg });
-  }
-
-  return items;
-}
-
 function DateSeparator({ date }) {
   return (
     <View style={styles.dateSeparator}>
@@ -112,10 +85,18 @@ export default function ChatScreen({ route, navigation }) {
   const [messages, setMessages] = useState(MESSAGES[chatId] || []);
   const flatListRef = useRef(null);
 
-  const groupedMessages = groupMessagesByDate(messages);
+  const groupedMessages = [];
+  let lastDate = null;
+  messages.forEach((msg) => {
+    if (msg.date !== lastDate) {
+      groupedMessages.push({ type: 'date', date: msg.date, id: `date-${msg.date}` });
+      lastDate = msg.date;
+    }
+    groupedMessages.push({ type: 'message', ...msg });
+  });
   const canSend = inputText.trim().length > 0;
-  const statusColor = getStatusColor(user.status);
-  const statusText = getStatusText(user.status);
+  const statusColor = user.status === 'online' ? COLORS.online : user.status === 'away' ? COLORS.warning : COLORS.textMuted;
+  const statusText = user.status === 'online' ? 'Active now' : user.status === 'away' ? 'Away' : 'Offline';
 
   function handleSend() {
     if (!canSend) return;
@@ -211,7 +192,36 @@ export default function ChatScreen({ route, navigation }) {
         />
 
         <View style={styles.inputBar}>
-          <Text style={styles.messageTime}>Input bar placeholder</Text>
+          <TouchableOpacity style={styles.inputAction}>
+            <Ionicons name="add-circle" size={28} color={COLORS.primary} />
+          </TouchableOpacity>
+
+          <View style={styles.inputContainer}>
+            <TextInput
+              style={styles.textInput}
+              placeholder="Type a message..."
+              placeholderTextColor={COLORS.textMuted}
+              value={inputText}
+              onChangeText={setInputText}
+              multiline
+              maxLength={1000}
+            />
+            <TouchableOpacity style={styles.emojiButton}>
+              <Ionicons name="happy-outline" size={22} color={COLORS.textMuted} />
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity
+            style={[styles.sendButton, canSend && styles.sendButtonActive]}
+            onPress={handleSend}
+            disabled={!canSend}
+          >
+            <Ionicons
+              name={canSend ? 'send' : 'mic'}
+              size={20}
+              color={canSend ? COLORS.textPrimary : COLORS.textMuted}
+            />
+          </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
     </View>
