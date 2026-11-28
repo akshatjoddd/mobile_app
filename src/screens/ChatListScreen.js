@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
+  FlatList,
   TouchableOpacity,
   StyleSheet,
   TextInput,
@@ -12,6 +13,109 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, SHADOWS, SPACING } from '../constants/theme';
 import { CHATS, USERS } from '../data/mockData';
+
+const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
+
+function StoryBubble({ user, index }) {
+  const scaleAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.spring(scaleAnim, {
+      toValue: 1,
+      delay: index * 80,
+      tension: 50,
+      friction: 7,
+      useNativeDriver: true,
+    }).start();
+  }, []);
+
+  return (
+    <Animated.View style={[styles.storyContainer, { transform: [{ scale: scaleAnim }] }]}>
+      <View style={[styles.storyRing, user.status === 'online' && styles.storyRingActive]}>
+        <View style={styles.storyAvatar}>
+          <Text style={styles.storyAvatarText}>{user.avatar}</Text>
+        </View>
+      </View>
+      <Text style={styles.storyName} numberOfLines={1}>
+        {user.name.split(' ')[0]}
+      </Text>
+    </Animated.View>
+  );
+}
+
+function ChatItem({ chat, onPress, index }) {
+  const translateX = useRef(new Animated.Value(60)).current;
+  const opacity = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(translateX, {
+        toValue: 0,
+        duration: 400,
+        delay: index * 60,
+        useNativeDriver: true,
+      }),
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 400,
+        delay: index * 60,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, []);
+
+  const { user, unread, pinned, time, lastMessage } = chat;
+  const hasUnread = unread > 0;
+  const unreadLabel = unread > 99 ? '99+' : unread;
+
+  return (
+    <AnimatedTouchable
+      style={[
+        styles.chatItem,
+        hasUnread && styles.chatItemUnread,
+        { transform: [{ translateX }], opacity },
+      ]}
+      onPress={onPress}
+      activeOpacity={0.7}
+    >
+      <View style={styles.avatarContainer}>
+        <View style={[styles.avatar, hasUnread && styles.avatarUnread]}>
+          <Text style={styles.avatarText}>{user.avatar}</Text>
+        </View>
+        {user.status === 'online' && <View style={styles.onlineDot} />}
+      </View>
+
+      <View style={styles.chatContent}>
+        <View style={styles.chatHeader}>
+          <View style={styles.nameRow}>
+            {pinned && (
+              <Ionicons name="pin" size={12} color={COLORS.primary} style={{ marginRight: 4 }} />
+            )}
+            <Text style={[styles.chatName, hasUnread && styles.chatNameUnread]} numberOfLines={1}>
+              {user.name}
+            </Text>
+          </View>
+          <Text style={[styles.chatTime, hasUnread && styles.chatTimeUnread]}>
+            {time}
+          </Text>
+        </View>
+        <View style={styles.chatFooter}>
+          <Text
+            style={[styles.lastMessage, hasUnread && styles.lastMessageUnread]}
+            numberOfLines={1}
+          >
+            {lastMessage}
+          </Text>
+          {hasUnread && (
+            <View style={styles.unreadBadge}>
+              <Text style={styles.unreadText}>{unreadLabel}</Text>
+            </View>
+          )}
+        </View>
+      </View>
+    </AnimatedTouchable>
+  );
+}
 
 export default function ChatListScreen({ navigation }) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -27,31 +131,47 @@ export default function ChatListScreen({ navigation }) {
   }, []);
 
   const filters = ['All', 'Unread', 'Groups', 'Pinned'];
+  const onlineUsers = Object.values(USERS).filter((u) => u.status === 'online' && u.id !== 'me');
   const filteredChats = CHATS.filter((chat) => {
     const matchesSearch = chat.user.name.toLowerCase().includes(searchQuery.toLowerCase());
     if (!matchesSearch) return false;
     switch (activeFilter) {
-      case 'Unread':
-        return chat.unread > 0;
-      case 'Groups':
-        return chat.user.isGroup;
-      case 'Pinned':
-        return chat.pinned;
-      default:
-        return true;
+      case 'Unread': return chat.unread > 0;
+      case 'Groups': return chat.user.isGroup;
+      case 'Pinned': return chat.pinned;
+      default: return true;
     }
   });
+
+  function openChat(chat) {
+    navigation.navigate('Chat', {
+      chatId: chat.id,
+      user: chat.user,
+    });
+  }
 
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor={COLORS.background} />
+
       <Animated.View style={[styles.header, { opacity: headerOpacity }]}>
         <View style={styles.headerTop}>
           <View>
             <Text style={styles.headerTitle}>Chats</Text>
-            <Text style={styles.headerSubtitle}>Loading friends...</Text>
+            <Text style={styles.headerSubtitle}>
+              {onlineUsers.length} friends online
+            </Text>
+          </View>
+          <View style={styles.headerActions}>
+            <TouchableOpacity style={styles.iconButton}>
+              <Ionicons name="camera-outline" size={22} color={COLORS.textPrimary} />
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.iconButton}>
+              <Ionicons name="create-outline" size={22} color={COLORS.textPrimary} />
+            </TouchableOpacity>
           </View>
         </View>
+
         <View style={styles.searchContainer}>
           <Ionicons name="search" size={18} color={COLORS.textMuted} />
           <TextInput
@@ -61,24 +181,63 @@ export default function ChatListScreen({ navigation }) {
             value={searchQuery}
             onChangeText={setSearchQuery}
           />
-        </View>
-        <View style={styles.filterRow}>
-          {filters.map((filter) => (
-            <TouchableOpacity
-              key={filter}
-              style={[styles.filterPill, activeFilter === filter && styles.filterPillActive]}
-              onPress={() => setActiveFilter(filter)}
-            >
-              <Text style={[styles.filterText, activeFilter === filter && styles.filterTextActive]}>
-                {filter}
-              </Text>
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Ionicons name="close-circle" size={18} color={COLORS.textMuted} />
             </TouchableOpacity>
-          ))}
+          )}
+        </View>
+
+        <View style={styles.filterRow}>
+          {filters.map((filter) => {
+            const isActive = activeFilter === filter;
+            return (
+              <TouchableOpacity
+                key={filter}
+                style={[styles.filterPill, isActive && styles.filterPillActive]}
+                onPress={() => setActiveFilter(filter)}
+              >
+                <Text style={[styles.filterText, isActive && styles.filterTextActive]}>
+                  {filter}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
       </Animated.View>
-      <View style={styles.emptyState}>
-        <Text style={styles.emptyText}>{filteredChats.length} chats ready</Text>
+
+      <View style={styles.storiesSection}>
+        <FlatList
+          horizontal
+          data={onlineUsers}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item, index }) => <StoryBubble user={item} index={index} />}
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.storiesList}
+        />
       </View>
+
+      <View style={styles.divider} />
+
+      <FlatList
+        data={filteredChats}
+        keyExtractor={(item) => item.id}
+        renderItem={({ item, index }) => (
+          <ChatItem chat={item} index={index} onPress={() => openChat(item)} />
+        )}
+        contentContainerStyle={styles.chatList}
+        showsVerticalScrollIndicator={false}
+        ListEmptyComponent={
+          <View style={styles.emptyState}>
+            <Ionicons name="chatbubbles-outline" size={48} color={COLORS.textMuted} />
+            <Text style={styles.emptyText}>No conversations found</Text>
+          </View>
+        }
+      />
+
+      <TouchableOpacity style={styles.fab}>
+        <Ionicons name="chatbubble-ellipses" size={24} color={COLORS.textPrimary} />
+      </TouchableOpacity>
     </View>
   );
 }
