@@ -9,12 +9,46 @@ import {
   Animated,
   StatusBar,
   Platform,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import { COLORS, FONTS, SHADOWS, SPACING } from '../constants/theme';
 import { CHATS, USERS } from '../data/mockData';
+import {
+  fetchRemoteChats,
+  loadLastOpenedChat,
+  saveLastOpenedChat,
+} from '../utils/storage';
+import { scheduleChatNotification } from '../../App';
 
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
+
+const FILTERS = ['All', 'Unread', 'Groups', 'Pinned'];
+const ONLINE_USERS = Object.values(USERS).filter(
+  (user) => user.status === 'online' && user.id !== 'me'
+);
+
+function getShortName(fullName) {
+  return fullName.split(' ')[0];
+}
+
+function filterChats(chats, searchQuery, activeFilter) {
+  const query = searchQuery.toLowerCase();
+
+  return chats.filter((chat) => {
+    const matchesSearch = chat.user.name.toLowerCase().includes(query);
+    if (!matchesSearch) {
+      return false;
+    }
+
+    if (activeFilter === 'Unread') return chat.unread > 0;
+    if (activeFilter === 'Groups') return chat.user.isGroup;
+    if (activeFilter === 'Pinned') return chat.pinned;
+    return true;
+  });
+}
 
 function StoryBubble({ user, index }) {
   const scaleAnim = useRef(new Animated.Value(0)).current;
@@ -29,21 +63,23 @@ function StoryBubble({ user, index }) {
     }).start();
   }, []);
 
+  const isOnline = user.status === 'online';
+
   return (
     <Animated.View style={[styles.storyContainer, { transform: [{ scale: scaleAnim }] }]}>
-      <View style={[styles.storyRing, user.status === 'online' && styles.storyRingActive]}>
+      <View style={[styles.storyRing, isOnline && styles.storyRingActive]}>
         <View style={styles.storyAvatar}>
           <Text style={styles.storyAvatarText}>{user.avatar}</Text>
         </View>
       </View>
       <Text style={styles.storyName} numberOfLines={1}>
-        {user.name.split(' ')[0]}
+        {getShortName(user.name)}
       </Text>
     </Animated.View>
   );
 }
 
-function ChatItem({ chat, onPress, index }) {
+function ChatItem({ chat, onPress, index, isLastOpened }) {
   const translateX = useRef(new Animated.Value(60)).current;
   const opacity = useRef(new Animated.Value(0)).current;
 
@@ -96,7 +132,7 @@ function ChatItem({ chat, onPress, index }) {
             </Text>
           </View>
           <Text style={[styles.chatTime, hasUnread && styles.chatTimeUnread]}>
-            {time}
+            {isLastOpened ? 'Recent' : time}
           </Text>
         </View>
         <View style={styles.chatFooter}>
@@ -118,9 +154,27 @@ function ChatItem({ chat, onPress, index }) {
 }
 
 export default function ChatListScreen({ navigation }) {
+  const [chats, setChats] = useState(CHATS);
+  const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState(null);
+  const [lastOpenedId, setLastOpenedId] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState('All');
   const headerOpacity = useRef(new Animated.Value(0)).current;
+
+  async function loadChats() {
+    setLoading(true);
+    setFetchError(null);
+    try {
+      const remoteChats = await fetchRemoteChats();
+      setChats(remoteChats);
+    } catch {
+      setFetchError('Offline mode — showing saved chats');
+      setChats(CHATS);
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
     Animated.timing(headerOpacity, {
@@ -128,26 +182,63 @@ export default function ChatListScreen({ navigation }) {
       duration: 600,
       useNativeDriver: true,
     }).start();
+
+    loadChats();
+    loadLastOpenedChat().then((saved) => {
+      if (saved?.chatId) {
+        setLastOpenedId(saved.chatId);
+      }
+    });
   }, []);
 
-  const filters = ['All', 'Unread', 'Groups', 'Pinned'];
-  const onlineUsers = Object.values(USERS).filter((u) => u.status === 'online' && u.id !== 'me');
-  const filteredChats = CHATS.filter((chat) => {
-    const matchesSearch = chat.user.name.toLowerCase().includes(searchQuery.toLowerCase());
-    if (!matchesSearch) return false;
-    switch (activeFilter) {
-      case 'Unread': return chat.unread > 0;
-      case 'Groups': return chat.user.isGroup;
-      case 'Pinned': return chat.pinned;
-      default: return true;
-    }
-  });
+  const filteredChats = filterChats(chats, searchQuery, activeFilter);
 
-  function openChat(chat) {
+  async function openChat(chat) {
+    setLastOpenedId(chat.id);
+    await saveLastOpenedChat({ chatId: chat.id, name: chat.user.name });
     navigation.navigate('Chat', {
       chatId: chat.id,
       user: chat.user,
     });
+  }
+
+  async function handleQuickCamera() {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert(
+        'Camera Permission Needed',
+        'Please allow camera access in Settings to take and send photos.'
+      );
+      return;
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images'],
+      quality: 0.7,
+    });
+    if (!result.canceled && result.assets?.[0] && chats[0]) {
+      navigation.navigate('Chat', {
+        chatId: chats[0].id,
+        user: chats[0].user,
+        pendingImageUri: result.assets[0].uri,
+      });
+    }
+  }
+
+  async function handleTestNotification() {
+    const targetChat = chats[0];
+    if (!targetChat) return;
+    const scheduled = await scheduleChatNotification(targetChat, 2);
+    if (!scheduled) {
+      Alert.alert(
+        'Notifications Disabled',
+        'Enable notification permissions in Settings to receive message alerts.'
+      );
+    } else {
+      Alert.alert(
+        'Notification Scheduled',
+        `A notification from ${targetChat.user.name} will appear in 2 seconds. Tap it to open the chat.`
+      );
+    }
   }
 
   return (
@@ -159,15 +250,18 @@ export default function ChatListScreen({ navigation }) {
           <View>
             <Text style={styles.headerTitle}>Chats</Text>
             <Text style={styles.headerSubtitle}>
-              {onlineUsers.length} friends online
+              {ONLINE_USERS.length} friends online
             </Text>
           </View>
           <View style={styles.headerActions}>
-            <TouchableOpacity style={styles.iconButton}>
+            <TouchableOpacity style={styles.iconButton} onPress={handleTestNotification}>
+              <Ionicons name="notifications-outline" size={22} color={COLORS.textPrimary} />
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.iconButton} onPress={handleQuickCamera}>
               <Ionicons name="camera-outline" size={22} color={COLORS.textPrimary} />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.iconButton}>
-              <Ionicons name="create-outline" size={22} color={COLORS.textPrimary} />
+            <TouchableOpacity style={styles.iconButton} onPress={loadChats}>
+              <Ionicons name="refresh-outline" size={22} color={COLORS.textPrimary} />
             </TouchableOpacity>
           </View>
         </View>
@@ -189,7 +283,7 @@ export default function ChatListScreen({ navigation }) {
         </View>
 
         <View style={styles.filterRow}>
-          {filters.map((filter) => {
+          {FILTERS.map((filter) => {
             const isActive = activeFilter === filter;
             return (
               <TouchableOpacity
@@ -209,7 +303,7 @@ export default function ChatListScreen({ navigation }) {
       <View style={styles.storiesSection}>
         <FlatList
           horizontal
-          data={onlineUsers}
+          data={ONLINE_USERS}
           keyExtractor={(item) => item.id}
           renderItem={({ item, index }) => <StoryBubble user={item} index={index} />}
           showsHorizontalScrollIndicator={false}
@@ -219,23 +313,41 @@ export default function ChatListScreen({ navigation }) {
 
       <View style={styles.divider} />
 
-      <FlatList
-        data={filteredChats}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item, index }) => (
-          <ChatItem chat={item} index={index} onPress={() => openChat(item)} />
-        )}
-        contentContainerStyle={styles.chatList}
-        showsVerticalScrollIndicator={false}
-        ListEmptyComponent={
-          <View style={styles.emptyState}>
-            <Ionicons name="chatbubbles-outline" size={48} color={COLORS.textMuted} />
-            <Text style={styles.emptyText}>No conversations found</Text>
-          </View>
-        }
-      />
+      {fetchError && (
+        <TouchableOpacity style={styles.errorBanner} onPress={loadChats}>
+          <Text style={styles.errorBannerText}>{fetchError} · Tap to retry</Text>
+        </TouchableOpacity>
+      )}
 
-      <TouchableOpacity style={styles.fab}>
+      {loading ? (
+        <View style={styles.loadingState}>
+          <ActivityIndicator size="large" color={COLORS.primary} />
+          <Text style={styles.emptyText}>Loading conversations...</Text>
+        </View>
+      ) : (
+        <FlatList
+          data={filteredChats}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item, index }) => (
+            <ChatItem
+              chat={item}
+              index={index}
+              isLastOpened={item.id === lastOpenedId}
+              onPress={() => openChat(item)}
+            />
+          )}
+          contentContainerStyle={styles.chatList}
+          showsVerticalScrollIndicator={false}
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Ionicons name="chatbubbles-outline" size={48} color={COLORS.textMuted} />
+              <Text style={styles.emptyText}>No conversations found</Text>
+            </View>
+          }
+        />
+      )}
+
+      <TouchableOpacity style={styles.fab} onPress={() => chats[0] && openChat(chats[0])}>
         <Ionicons name="chatbubble-ellipses" size={24} color={COLORS.textPrimary} />
       </TouchableOpacity>
     </View>
@@ -363,6 +475,27 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.divider,
     marginHorizontal: SPACING.xl,
     marginVertical: SPACING.md,
+  },
+  errorBanner: {
+    marginHorizontal: SPACING.xl,
+    marginBottom: SPACING.sm,
+    paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.md,
+    borderRadius: 12,
+    backgroundColor: COLORS.surfaceLight,
+    borderWidth: 1,
+    borderColor: COLORS.warning,
+  },
+  errorBannerText: {
+    ...FONTS.caption,
+    color: COLORS.warning,
+    textAlign: 'center',
+  },
+  loadingState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.md,
   },
   chatList: {
     paddingHorizontal: SPACING.md,
